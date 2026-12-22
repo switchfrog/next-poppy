@@ -1,14 +1,18 @@
 # next-poppy
 
-Publish [Poppy 1.0](https://personalagentprotocol.org/docs/1.0/spec) discovery from Next.js 15 or 16. Let Personal Agents find your company without advertising preview deployments.
+Next.js 15 and 16 handlers for [Personal Agent Protocol (Poppy 1.0)](https://personalagentprotocol.org/docs/1.0/spec) discovery, letting personal AI agents find your site, APIs, and OAuth server. It serves `/.well-known/poppy.json` and `/.well-known/oauth-protected-resource` (for optional [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) OAuth resource metadata).
+
+A static `public/.well-known/poppy.json` file almost works, until a preview deploy on `*.vercel.app` starts claiming to be `example.com`, or Next's HTML 404 / catch-all route answers `/.well-known/oauth-protected-resource` where agents expect a JSON `404`. `next-poppy` checks the `Host` header per request and returns uncached JSON (`Cache-Control: no-store`). It uses standard Web `Request`/`Response` APIs, so it runs on both Node.js and the Next.js Edge runtime (not static `output: "export"`).
+
+## Install
 
 ```sh
 npm install next-poppy
 ```
 
-## App Router
+## App Router setup
 
-Create `app/poppy.ts` (or `src/app/poppy.ts`):
+Create a shared config module, e.g. `poppy.ts` (or `src/poppy.ts`):
 
 ```ts
 import { createPoppyHandlers } from "next-poppy";
@@ -18,11 +22,11 @@ export const discovery = createPoppyHandlers({
 });
 ```
 
-Add two Route Handlers:
+Export `GET` and `HEAD` from two Route Handlers:
 
 ```ts
 // app/.well-known/poppy.json/route.ts
-import { discovery } from "../../poppy";
+import { discovery } from "@/poppy";
 
 export const GET = discovery.poppy;
 export const HEAD = GET;
@@ -30,44 +34,39 @@ export const HEAD = GET;
 
 ```ts
 // app/.well-known/oauth-protected-resource/route.ts
-import { discovery } from "../../poppy";
+import { discovery } from "@/poppy";
 
 export const GET = discovery.oauth;
 export const HEAD = GET;
 ```
 
-```sh
-POPPY_HOSTS=127.0.0.1:3118 npx next dev -H 127.0.0.1 -p 3118
-```
+Mount that second route even if you don't use OAuth. Without an `oauth` config, `discovery.oauth` returns a JSON `404`, telling agents cleanly that no OAuth server is configured. If your app already serves its own `/.well-known/oauth-protected-resource` handler, skip creating the second file.
 
-**Without the override, local requests return 404.** Use `127.0.0.1:3118`, not `localhost`: Poppy requires a dotted host. Keep the override local to this command.
+### Testing locally
 
-In another terminal:
+Requests only succeed when `Host` matches an allowed domain, so hitting `localhost:3000` directly returns `404`. Start `next dev` as usual and pass your configured `Host` header to `curl`:
 
 ```sh
-curl -i http://127.0.0.1:3118/.well-known/poppy.json                 # 200 JSON
-curl -i http://127.0.0.1:3118/.well-known/oauth-protected-resource   # 404 JSON
-curl -i -H 'Host: branch.vercel.app' http://127.0.0.1:3118/.well-known/poppy.json  # 404
+curl -H 'Host: example.com' http://127.0.0.1:3000/.well-known/poppy.json
 ```
 
 ```json
 {
   "protocol_version": "1.0",
-  "organization": { "name": "Example Company", "domain": "127.0.0.1:3118" },
+  "organization": { "name": "Example Company", "domain": "example.com" },
   "web": {}
 }
 ```
 
-`web: {}` means signed-out browsing. Keep the OAuth route even without an issuer: [§3.2](https://personalagentprotocol.org/docs/1.0/spec) distinguishes 404 from invalid metadata, including catch-all HTML. If your app already serves OAuth metadata, keep its file instead and pass `manageOAuthRoute: false` to the proxy and header helpers.
+If you want to open the endpoint directly in a browser during local dev, bind Next to `127.0.0.1` and set `POPPY_HOSTS=127.0.0.1:3000` (Poppy requires a dotted hostname or IPv4 address, so `localhost` is rejected).
 
-## Pages Router
+## Pages Router (or Proxy / Middleware)
 
-Instead of Route Handlers, put the same `poppy.ts` beside your proxy:
+On Pages Router, or if you want discovery handled before routing, call `discovery.proxy(request)` from `proxy.ts` (Next.js 16) or `middleware.ts` (Next.js 15):
 
 ```ts
-// proxy.ts (Next 16) or middleware.ts (Next 15)
 import { NextResponse, type NextRequest } from "next/server";
-import { discovery } from "./poppy";
+import { discovery } from "@/poppy";
 
 export default function proxy(request: NextRequest) {
   return discovery.proxy(request) ?? NextResponse.next();
@@ -78,85 +77,155 @@ export const config = {
 };
 ```
 
-Keep existing matchers and replace `NextResponse.next()` with your normal locale/auth handler. Discovery must run first. For App Router instead, exclude both paths from redirects and middleware. With TypeScript `isolatedDeclarations`, annotate `discovery: PoppyHandlers` and `GET`/`HEAD` as `PoppyHandlers["poppy"]` or `PoppyHandlers["oauth"]` using the exported type.
+`discovery.proxy(request)` returns a JSON `Response` on managed paths (including a JSON `404` when `enabled: false` or the host isn't allowed) and `undefined` on every other URL. Pass `manageOAuthRoute: false` to `createPoppyHandlers` if another handler in your app owns `/.well-known/oauth-protected-resource`.
 
-## Options
+If you run auth or locale middleware alongside App Router Route Handlers, exclude both `/.well-known/` paths from your middleware `matcher` (or call `discovery.proxy(request)` first) so discovery requests aren't redirected.
 
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `organization` | Required | Display `name`, bare `domain`, optional HTTPS `logo_uri` |
-| `hosts` | `[organization.domain]` | Replace the allowlist, e.g. `["example.com", "www.example.com"]` |
-| `enabled` | `true` | Return 404 when false |
-| `manageOAuthRoute` | `true` | Let the proxy handle OAuth metadata |
-| `protocol_version` | `"1.0"` | Fixed discovery version |
-| `supported_versions` | Omitted | Other versions mapped to same-host HTTPS URLs, primary host only |
-| `web` | `{}` | Browser join or `disabled: true` with an agent or API |
-| `apis` | Omitted | OpenAPI or MCP entries with type, URL and description |
-| `agent` | Omitted | Conversation `protocols` with type, endpoint, description and optional Poppy access hint |
-| `tasks` | Omitted | Task coverage `endpoint` |
-| `extensions` | Omitted | Extension names mapped to arrays of versioned declarations |
-| `oauth` | Omitted | Existing issuer, optional `disabled` and `scopes_supported` |
-| `auth` | Omitted | OAuth scope descriptions and `scope_hints` |
+## API and options
 
-## Advertising existing services
+`createPoppyHandlers(config)` validates options when called and throws on malformed `https://` URLs, wildcards, or unknown fields:
+
+```ts
+export function createPoppyHandlers(config: PoppyConfig): PoppyHandlers;
+export function poppyHeaders(options?: { manageOAuthRoute?: boolean }): NextHeaderRule[];
+
+interface PoppyHandlers {
+  poppy(request: Request): Response;
+  oauth(request: Request): Response;
+  proxy(request: Request & { nextUrl?: { pathname: string } }): Response | undefined;
+}
+
+interface PoppyConfig {
+  organization: {
+    name: string;
+    domain: string;    // e.g. "example.com" or "shop.example.com:8443" (omit :443)
+    logo_uri?: string; // https:// URL
+  };
+  hosts?: readonly string[];      // replaces [organization.domain]; list organization.domain too to keep both
+  enabled?: boolean;              // default: true
+  manageOAuthRoute?: boolean;     // default: true
+  web?: {
+    disabled?: boolean;
+    unscoped?: boolean;
+    browser_session_endpoint?: string; // https:// base URL without trailing slash, query, or fragment
+  };
+  apis?: readonly {
+    type: "openapi" | "mcp";
+    url: string;
+    description: string;
+  }[];
+  oauth?: {
+    issuer: string;
+    disabled?: boolean;
+    scopes_supported?: readonly string[];
+  };
+  auth?: {
+    scopes?: Readonly<Record<string, string>>;
+    scope_hints?: Readonly<Record<string, {
+      changes: "none" | "reversible" | "irreversible";
+      personal_data: boolean;
+    }>>;
+  };
+  agent?: {
+    protocols: readonly {
+      type: string;
+      endpoint: string;
+      description: string;
+      access?: "session" | "signed_in";
+    }[];
+  };
+  tasks?: { endpoint: string };
+  extensions?: Readonly<Record<string, readonly {
+    version: string;
+    endpoint?: string;
+    [field: string]: unknown;
+  }[]>>;
+  supported_versions?: Readonly<Record<string, string>>;
+}
+```
+
+## Advertising APIs, OAuth, and extensions
 
 ```ts
 import { createPoppyHandlers } from "next-poppy";
 
 export const discovery = createPoppyHandlers({
-  organization: { name: "Example Company", domain: "example.com" },
-  apis: [{ type: "mcp", url: "https://example.com/mcp", description: "Catalog" }],
-  oauth: { issuer: "https://auth.example.com" },
-  auth: { scopes: { "products:read": "Read the catalog" } },
+  organization: {
+    name: "Example Company",
+    domain: "example.com",
+    logo_uri: "https://example.com/logo.png",
+  },
+  web: {
+    browser_session_endpoint: "https://example.com/poppy/join",
+  },
+  apis: [
+    { type: "mcp", url: "https://example.com/mcp", description: "Product catalog" },
+    { type: "openapi", url: "https://example.com/openapi.json", description: "Orders" },
+  ],
+  oauth: {
+    issuer: "https://auth.example.com",
+  },
+  auth: {
+    scopes: { "orders:read": "Read order history" },
+    scope_hints: {
+      "orders:read": { changes: "none", personal_data: true },
+    },
+  },
+  extensions: {
+    "example.com/gift-wrap": [{ version: "1", endpoint: "https://example.com/gifts" }],
+  },
 });
 ```
 
-- `oauth` publishes `auth.issuer` and [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata. Described scopes join `scopes_supported`. The issuer must list each `https://<host>` in `protected_resources`, without a trailing slash. App-owned metadata must agree. Use `oauth.disabled: true` to keep issuer identity without offering sign-in.
-- Use a clean HTTPS `web.browser_session_endpoint` without a trailing slash, query or fragment. With sign-in enabled, `web.unscoped: true` declares full account access for `poppy:browser-sign-in`. Direct and Device Sign-In must ask users to approve it.
-- Only advertise implemented services. APIs must accept `Poppy-Session`. Use domain-prefixed custom extension names like `example.com/gift-wrap` and validate their specific payloads yourself. Everything is public. No tracking, Session verification or sign-in flow is installed.
+### OAuth (`oauth` and `auth`)
 
-## Deployment
+`oauth` sets `auth.issuer` in `poppy.json` and serves `200` RFC 9728 metadata at `/.well-known/oauth-protected-resource` with `resource: "https://<matched-host>"` and `authorization_servers: [oauth.issuer]`. `auth` adds human-readable `scopes` and `scope_hints` to `poppy.json`, and any scope keys in `auth.scopes` are automatically merged into `scopes_supported` on the RFC 9728 document.
 
-Use a Next server over HTTPS, not static export. Preserve the original `Host`; forwarded hosts are ignored. Matching ignores case and default HTTPS port only. Include non-default ports, never wildcards or trailing dots. Each host gets its own domain and OAuth resource.
+Setting `oauth.disabled: true` keeps `200` issuer metadata live on both endpoints and adds `auth.disabled: true` in `poppy.json` (useful when pausing agent sign-in or serving RFC 9728 metadata only for non-Poppy clients).
 
-To replace the allowlist at runtime:
+### Browser sessions and multi-host behavior
+
+`web` defaults to `{}` (ordinary signed-out browsing). Add `web.browser_session_endpoint` to advertise a browser join URL. When browser sign-in grants full account access, set `web.unscoped: true`; if OAuth sign-in is active, `next-poppy` automatically populates a full-access description for `poppy:browser-sign-in` under `auth.scopes` and `scopes_supported`. For API-only or agent-only services with no web UI, set `web: { disabled: true }` alongside `apis` or `agent`.
+
+When multiple `hosts` are configured, each response rewrites `organization.domain` (and the OAuth `resource`) to whichever allowed `Host` matched the request. `supported_versions` (e.g. `{ "0.4": "https://example.com/poppy-0.4.json" }`) is only allowed on single-host configs and is omitted if a runtime `POPPY_HOSTS` override serves a different domain.
+
+## Deployment notes
+
+### Runtime environment variables
+
+Override the allowed host list or disable discovery per environment with server runtime variables (not build-time `next.config` `env`):
 
 ```sh
 POPPY_HOSTS=example.com,www.example.com
-```
 
-To disable managed routes instead:
-
-```sh
+# or disable discovery on a staging deployment:
 POPPY_ENABLED=false
 ```
 
-Use server variables, not build-time `next.config` env. Empty or malformed overrides fail closed. Only `true` and `false` are valid flags.
+`POPPY_HOSTS` takes comma-separated hostnames, and `POPPY_ENABLED` accepts `"true"` or `"false"`. Leave them unset to use your code config; an empty string (`POPPY_HOSTS=""`) or malformed value fails closed with `404`.
 
-With `basePath: "/store"`, forward root discovery paths internally to `/store/.well-known/…` at the front proxy. Do not redirect or use a Next internal rewrite with `basePath: false`. Next prefixes header rules automatically.
+### Reverse proxies, `basePath`, and `next.config` headers
 
-Keep static files, forced ISR and CDN cache rules off both paths. If wildcard headers override JSON or `no-store`, merge this into `next.config.ts` or `.mjs`, appending exact rules **last**:
+Preserve the original `Host` header at your reverse proxy (`X-Forwarded-Host` is ignored).
+
+Agents always request `/.well-known/...` at the origin root. If your Next app sets `basePath: "/store"`, Next won't serve paths outside `/store` on its own, so an internal `next.config` rewrite with `basePath: false` cannot catch root requests. Forward `/.well-known/poppy.json` and `/.well-known/oauth-protected-resource` internally to `/store/.well-known/...` at your front proxy or platform router instead of redirecting.
+
+If wildcard `headers()` rules in `next.config.ts` clobber `Content-Type` or `Cache-Control: no-store` on `/.well-known/*`, append `poppyHeaders()` last so the exact rules win:
 
 ```ts
 import { poppyHeaders } from "next-poppy";
 
 export default {
   async headers() {
-    return [...poppyHeaders()];
+    return [
+      // ...existing wildcard rules
+      ...poppyHeaders(), // pass { manageOAuthRoute: false } if your app owns the OAuth route
+    ];
   },
 };
 ```
 
-Check a production build after `next build && next start`:
+## Links
 
-```sh
-curl -i -H 'Host: example.com' http://127.0.0.1:3000/.well-known/poppy.json
-```
-
-## Troubleshooting
-
-- **404:** Check the incoming host, port and overrides. OAuth-only 404 is expected without an issuer.
-- **HTML or redirect:** Check matchers, catch-all rewrites and stale CDN entries.
-- **429:** Check upstream limits and honor `Retry-After`.
-
-[Official validator](https://github.com/personal-agent-protocol/personal-agent-protocol/tree/main/kit/company/validate) · [MIT](LICENSE)
+- [Poppy Company validator](https://github.com/personal-agent-protocol/personal-agent-protocol/tree/main/kit/company/validate)
+- [MIT License](LICENSE)
