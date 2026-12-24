@@ -1,10 +1,9 @@
+import { createResponder, discoveryPath, metadataPath, parseOptions, type Host } from "poppy-core";
 import type { PoppyConfig } from "./config.js";
-import { isHost, validate } from "./validate.js";
+import { parseConfig } from "./validate.js";
 
 export type { PoppyConfig } from "./config.js";
 
-const discoveryPath = "/.well-known/poppy.json";
-const metadataPath = "/.well-known/oauth-protected-resource";
 const headers = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
@@ -26,29 +25,6 @@ export function poppyHeaders({
   }));
 }
 
-function allowedHost(request: Request, hosts: string[], enabled: boolean) {
-  const host = request.headers.get("host")?.replace(/^([^:]+):443$/, "$1");
-  const env = globalThis.process?.env;
-  const flag = env?.POPPY_ENABLED;
-  if (!host || (flag === undefined ? !enabled : flag !== "true")) return;
-  const domain = host.toLowerCase();
-  const override = env?.POPPY_HOSTS?.split(",").map((entry) => entry.trim());
-  if (!override) return hosts.includes(domain) ? domain : undefined;
-  if (override.every(isHost) && override.some((entry) => entry.toLowerCase() === domain))
-    return domain;
-}
-
-function respond(request: Request, body: object, status = 200) {
-  if (status === 200 && request.headers.get("if-none-match") === "*") status = 304;
-  return new Response(request.method === "HEAD" || status === 304 ? null : JSON.stringify(body), {
-    status,
-    headers: {
-      ...headers,
-      ...(status === 405 && { Allow: "GET, HEAD" }),
-    },
-  });
-}
-
 export interface PoppyHandlers {
   /** App Route Handler for /.well-known/poppy.json. */
   poppy(request: Request): Response;
@@ -62,78 +38,75 @@ export interface PoppyHandlers {
  * @param config Public declarations and deployment policy, checked once at startup.
  */
 export function createPoppyHandlers(config: PoppyConfig): PoppyHandlers {
-  validate(config);
-  const {
-    organization,
-    hosts: allowed = [organization.domain],
-    enabled = true,
-    manageOAuthRoute = true,
-    oauth,
-    auth,
-    web = {},
-    apis,
-    supported_versions,
-    agent,
-    tasks,
-    extensions,
-  } = structuredClone(config);
-  const hosts = allowed.map((entry) => entry.toLowerCase());
-  const scopes = { ...auth?.scopes };
-  if (web.unscoped && oauth && !oauth.disabled) {
-    scopes["poppy:browser-sign-in"] =
-      "Browse the website with full account access, including everything you can see or do there.";
+  const parsed = parseConfig(config);
+  const primary = config.organization.domain.toLowerCase();
+  const organization = { ...parsed.organization, domain: primary };
+  function compile(hosts: readonly Host[]) {
+    return new Map(
+      hosts.map((domain) => {
+        const document =
+          domain === primary
+            ? parsed.document
+            : { ...parsed.document, supported_versions: undefined };
+        return [
+          String(domain),
+          createResponder({
+            ...parsed,
+            document,
+            enabled: true,
+            resources: [{ domain, paths: [] }],
+          }).respond,
+        ];
+      }),
+    );
   }
-  const supported = [...new Set([...(oauth?.scopes_supported ?? []), ...Object.keys(scopes)])];
-  const discovery = {
-    protocol_version: "1.0",
-    web,
-    apis: apis?.length ? apis : undefined,
-    agent,
-    tasks,
-    extensions,
-    auth: oauth && {
-      issuer: oauth.issuer,
-      disabled: oauth.disabled,
-      scopes: Object.keys(scopes).length ? scopes : undefined,
-      scope_hints: auth?.scope_hints,
-    },
-  };
+  const defaults = compile(parsed.hosts);
+  let override: string | undefined;
+  let handlers = defaults;
 
-  function serve(request: Request, metadata: boolean) {
-    const domain = allowedHost(request, hosts, enabled);
-    if (!domain || (metadata && (!manageOAuthRoute || !oauth))) {
-      return respond(request, { statusCode: 404 }, 404);
+  function serve(request: Request, path: string) {
+    const env = globalThis.process?.env;
+    const enabled =
+      env?.POPPY_ENABLED === undefined ? parsed.enabled : env.POPPY_ENABLED === "true";
+    if (env?.POPPY_HOSTS !== override) {
+      override = env?.POPPY_HOSTS;
+      try {
+        const hosts = override?.split(",").map((item) => item.trim());
+        handlers = hosts ? compile(parseOptions({ organization, hosts }).hosts) : defaults;
+      } catch {
+        handlers = new Map();
+      }
     }
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return respond(request, { statusCode: 405 }, 405);
-    }
-    if (metadata && oauth) {
-      return respond(request, {
-        resource: `https://${domain}`,
-        authorization_servers: [oauth.issuer],
-        scopes_supported: supported.length ? supported : undefined,
-      });
-    }
-    return respond(request, {
-      ...discovery,
-      organization: { ...organization, domain },
-      supported_versions:
-        domain === organization.domain.toLowerCase() ? supported_versions : undefined,
+    const host = request.headers
+      .get("host")
+      ?.toLowerCase()
+      .replace(/^([^:]+):443$/, "$1");
+    const result =
+      enabled && host
+        ? handlers.get(host)?.({
+            path,
+            host,
+            method: request.method,
+            ifNoneMatch: request.headers.get("if-none-match"),
+          })
+        : undefined;
+    const status = result?.status ?? 404;
+    const body = status >= 400 ? JSON.stringify({ statusCode: status }) : result?.body;
+    return new Response(request.method === "HEAD" ? null : body, {
+      status,
+      headers: { ...result?.headers, ...headers },
     });
   }
-
   return {
-    poppy: (request: Request) => serve(request, false),
-    oauth: (request: Request) => serve(request, true),
+    poppy: (request) => serve(request, discoveryPath),
+    oauth: (request) => serve(request, metadataPath),
     proxy(request) {
       const pathname = (request.nextUrl?.pathname ?? new URL(request.url).pathname).replace(
         /\/$/,
         "",
       );
-      if (pathname === discoveryPath) return serve(request, false);
-      if (manageOAuthRoute && pathname === metadataPath) {
-        return serve(request, true);
-      }
+      if (pathname === discoveryPath || (parsed.manageOAuthRoute && pathname === metadataPath))
+        return serve(request, pathname);
     },
   };
 }

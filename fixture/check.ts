@@ -39,6 +39,7 @@ try {
     "npm",
     [
       "install",
+      "--ignore-scripts",
       "--no-audit",
       `./${filename}`,
       `next@${major}`,

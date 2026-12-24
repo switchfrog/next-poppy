@@ -1,7 +1,7 @@
 {
   "name": "next-poppy",
   "version": "0.1.0",
-  "description": "Personal Agent Protocol 1.0 discovery and OAuth protected resource metadata for Next.js",
+  "description": "Next.js App Router and Proxy for Personal Agent Protocol (Poppy) discovery at /.well-known/poppy.json and OAuth protected resource metadata (RFC 9728)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/switchfrog/next-poppy.git"
@@ -23,24 +23,35 @@
     "poppy",
     "personal-agent-protocol",
     "discovery",
-    "oauth"
+    "oauth",
+    "next.js",
+    "app-router",
+    "nextjs-middleware",
+    "vercel",
+    "poppy.json",
+    "agent-discovery",
+    "ai-agents",
+    "well-known",
+    "rfc9728",
+    "mcp",
+    "openapi"
   ],
   "type": "module",
   "sideEffects": false,
   "files": [
     "dist"
   ],
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
     },
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "build": "tsdown src/index.ts --format esm --dts --clean",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --no-fsModuleCache tests"
@@ -54,8 +65,13 @@
     }
   },
   "devDependencies": {
-    "@types/node": "^24.19.5",
-    "typescript": "5.9.3",
-    "vitest": "5.1.2"
-  }
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2",
+    "tsdown": "0.23.11"
+  },
+  "dependencies": {
+    "poppy-core": "^0.1.0"
+  },
+  "module": "./dist/index.mjs"
 }
