@@ -1,10 +1,10 @@
 import createMiddleware from "next-intl/middleware";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { discovery } from "./poppy";
 
 const intl = createMiddleware({ locales: ["en", "de"], defaultLocale: "en" });
 
-export default function middleware(request) {
+export default function middleware(request: NextRequest): Response {
   const { pathname } = request.nextUrl;
   if (process.env.PAGES_ONLY) {
     const response = discovery.proxy(request);

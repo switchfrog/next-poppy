@@ -1,12 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
 const [major, router] = process.argv.slice(2);
-if (!["15", "16"].includes(major) || !["app", "pages"].includes(router)) {
+if ((major !== "15" && major !== "16") || (router !== "app" && router !== "pages")) {
   throw new Error("Usage: node fixture/check.ts <15|16> <app|pages>");
 }
 
@@ -26,15 +26,18 @@ const env = {
 const next = join(cwd, "node_modules/next/dist/bin/next");
 
 try {
-  for (const name of ["pages", "public", "next.config.ts", "poppy.js", "middleware.js"]) {
+  for (const name of ["pages", "public", "next.config.ts", "poppy.ts"]) {
     cpSync(`fixture/${name}`, join(cwd, name), { recursive: true });
   }
   if (router === "app") cpSync("fixture/app", join(cwd, "app"), { recursive: true });
-  if (major === "16") renameSync(join(cwd, "middleware.js"), join(cwd, "proxy.js"));
+  cpSync("fixture/middleware.ts", join(cwd, major === "16" ? "proxy.ts" : "middleware.ts"));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ private: true, type: "module" }));
-  const filename = execFileSync("npm", ["pack", "--silent", "--pack-destination", cwd], {
-    encoding: "utf8",
-  }).trim();
+  writeFileSync(join(cwd, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+  const filename = execFileSync(
+    "npm",
+    ["pack", "--foreground-scripts=false", "--silent", "--pack-destination", cwd],
+    { encoding: "utf8" },
+  ).trim();
   execFileSync(
     "npm",
     [
