@@ -1,6 +1,6 @@
 {
   "name": "next-poppy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Next.js App Router and Proxy for Personal Agent Protocol (Poppy) discovery at /.well-known/poppy.json and OAuth protected resource metadata (RFC 9728)",
   "repository": {
     "type": "git",
