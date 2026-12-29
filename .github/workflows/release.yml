@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: 24
+          node-version: 24.24.0
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
@@ -32,4 +32,5 @@ jobs:
       - run: |
           tag=latest
           if [[ "$GITHUB_REF_NAME" == v*-* ]]; then tag=next; fi
-          npm publish --ignore-scripts --provenance --access public --tag "$tag"
+          test "$(printf '%s\n' 11.15.0 "$(npm --version)" | sort -V | head -1)" = 11.15.0
+          npm stage publish --ignore-scripts --provenance --access public --tag "$tag"
